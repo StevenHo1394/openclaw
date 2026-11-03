@@ -501,12 +501,11 @@ async function waitForRateLimit() {
 }
 
 function createOddsAPI(date, venueCode) {
-  const dateForApi = date.replace(/-/g, '/');
   const scopedClient = {
     request(query, variables) {
       return defaultClient.request(query, {
         ...variables,
-        date: dateForApi,
+        date,
         venueCode
       });
     }

@@ -190,7 +190,10 @@ function parseRaceCardPage(html, expectedDate, expectedRaceNo) {
     winOdds: findColumn(headers, /^(?:Win )?Odds$/i),
     placeOdds: findColumn(headers, /^Place Odds$/i)
   };
-  const missingColumns = Object.entries(columns).filter(([, index]) => index < 0).map(([name]) => name);
+  const optionalColumns = new Set(['winOdds', 'placeOdds']);
+  const missingColumns = Object.entries(columns)
+    .filter(([name, index]) => index < 0 && !optionalColumns.has(name))
+    .map(([name]) => name);
   if (missingColumns.length) {
     throw new Error(`HKJC race-card runner table is missing columns: ${missingColumns.join(', ')}.`);
   }
