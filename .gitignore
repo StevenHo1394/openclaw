@@ -4,3 +4,7 @@
 /skills/hk-horse-racing/hermes
 /skills/hk-horse-racing/test
 /skills/hk-horse-racing/documents
+ 
+# Generated runtime caches for hk-gmb-arrival
+/skills/hk-gmb-arrival/data/*.json
+/skills/hk-gmb-arrival/documents
