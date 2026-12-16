@@ -9,3 +9,4 @@
 /skills/hk-gmb-arrival/data/*.json
 /skills/hk-gmb-arrival/documents
 skills/hk-gmb-arrival/tests/test_gmb_arrival.py
+/skills/hk-gmb-arrival/data
