@@ -10,3 +10,4 @@
 /skills/hk-gmb-arrival/documents
 skills/hk-gmb-arrival/tests/test_gmb_arrival.py
 /skills/hk-gmb-arrival/data
+skills/hk-gmb-arrival/references/security-audit.md
