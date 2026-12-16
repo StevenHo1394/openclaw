@@ -8,3 +8,4 @@
 # Generated runtime caches for hk-gmb-arrival
 /skills/hk-gmb-arrival/data/*.json
 /skills/hk-gmb-arrival/documents
+skills/hk-gmb-arrival/tests/test_gmb_arrival.py
