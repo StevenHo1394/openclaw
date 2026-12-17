@@ -17,3 +17,4 @@ skills/hk-supermarket-shopping/test_supermarket.py
 /skills/youtube-live-broadcast-checking/documents
 /skills/hk-weather-info/references
 /skills/hk-weather-info/tests
+skills/hk-weather-info/references/1min-temp-csv.md
