@@ -15,3 +15,4 @@ skills/hk-gmb-arrival/tests/test_gmb_arrival.py
 skills/hk-supermarket-shopping/test_supermarket.py
 /skills/youtube-live-broadcast-checking/test
 /skills/youtube-live-broadcast-checking/documents
+/skills/hk-weather-info/references
