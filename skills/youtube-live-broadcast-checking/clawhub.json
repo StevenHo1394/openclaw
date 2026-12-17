@@ -1,7 +1,8 @@
 {
   "name": "youtube-live-broadcast-checking",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Checks public YouTube channels for live and upcoming broadcasts without an API key",
+  "changelog": "v2.0.1: Fix scheduled live broadcasts being misclassified as premieres and discarded; return current live and next upcoming together; preserve partial results when a public source fails; add live/upcoming regression fixtures."
   "installSpec": {
     "type": "npm",
     "command": "npm install"

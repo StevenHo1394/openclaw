@@ -1,4 +1,4 @@
-# YouTube Live Broadcast Checking v2.0.0
+# YouTube Live Broadcast Checking v2.0.1
 
 Checks public YouTube channels for live and upcoming broadcasts. **No Google Cloud project, YouTube API key, or `YOUTUBE_API_KEY` is required.**
 
@@ -56,7 +56,18 @@ Check my watchlist for live and upcoming streams.
 
 Every tool response includes `status`, `checkedAt`, `timezone`, `locale`, `source`, `stale`, and structured errors. Pass `timezone` and `locale` where needed. The defaults are `UTC` and `en`; set `TZ` or `OPENCLAW_LOCALE` for host defaults.
 
-Important statuses include `OK`, `NOT_LIVE`, `NO_UPCOMING_FOUND`, `AMBIGUOUS_CHANNEL`, `INVALID_INPUT`, `SOURCE_BLOCKED`, `PARSER_CHANGED`, `PARTIAL_FAILURE`, and `STORAGE_CORRUPT`.
+Important statuses include `OK`, `NOT_LIVE`, `NO_UPCOMING_FOUND`, `NO_CONFIRMED_LIVE_OR_UPCOMING_FOUND`, `AMBIGUOUS_CHANNEL`, `INVALID_INPUT`, `SOURCE_BLOCKED`, `PARSER_CHANGED`, `PARTIAL_FAILURE`, and `STORAGE_CORRUPT`.
+
+## Next-live reporting rules
+
+- For “next live?”, “when is X live next?”, and equivalent questions, use `check_full_status` or `get_next_broadcast`. Do not rely on upcoming-only results.
+- Report current live and next upcoming broadcasts together when both are present.
+- If live exists and no upcoming is confirmed, report the live broadcast and do not return a plain `NO_UPCOMING_FOUND` result.
+- Never infer a schedule from channel bio, video titles, past stream times, Facebook, PayMe, or general knowledge.
+- RSS and streams pages are candidate discovery sources only. They do not prove status or scheduled time; use watch-page verification.
+- If `PARTIAL_FAILURE`, `PARSER_CHANGED`, `SOURCE_BLOCKED`, `UPSTREAM_UNAVAILABLE`, or candidate verification errors are returned, report uncertainty. Do not convert uncertainty into “not live” or “no upcoming”.
+- When a title time conflicts with scheduled metadata, report the YouTube metadata time as authoritative and include `TITLE_TIME_CONFLICT`.
+- Do not call a scheduled live broadcast a “Premiere” unless public metadata explicitly proves it is a premiere.
 
 Use `confirm_channel_id` with `add_channel` or `resolve_channel_id` after a user confirms an ambiguous candidate.
 

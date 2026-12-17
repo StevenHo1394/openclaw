@@ -111,7 +111,7 @@ async function publicFetch(url, options = {}) {
         ...options,
         signal: controller.signal,
         headers: {
-          'User-Agent': 'openclaw-youtube-live-checker/2.0.0',
+          'User-Agent': 'openclaw-youtube-live-checker/2.0.1',
           Accept: 'application/xml,text/html;q=0.9,*/*;q=0.8',
           ...(options.headers || {})
         }
@@ -373,43 +373,140 @@ function extractJsonObjects(html) {
 function classifyWatchMetadata(html, initialData = null) {
   let liveDetails = null;
   let isLiveContent = null;
+  let isUpcoming = null;
+  let scheduledStartTime = null;
   let title = null;
   let channelName = null;
   let concurrentViewers = null;
 
   for (const value of walk(initialData || {}, v =>
-    v.liveBroadcastDetails || v.isLiveContent !== undefined || v.videoDetails || v.microformat
+    v.liveBroadcastDetails || v.isLiveContent !== undefined || v.isUpcoming !== undefined ||
+    v.scheduledStartTime !== undefined || v.videoDetails || v.microformat
   )) {
     if (value.liveBroadcastDetails) liveDetails = value.liveBroadcastDetails;
     if (typeof value.isLiveContent === 'boolean') isLiveContent = value.isLiveContent;
+    if (typeof value.isUpcoming === 'boolean') isUpcoming = value.isUpcoming;
+    if (value.scheduledStartTime !== undefined) scheduledStartTime = value.scheduledStartTime;
     if (value.videoDetails) {
       title = value.videoDetails.title || title;
       channelName = value.videoDetails.author || channelName;
       if (value.videoDetails.isLiveContent !== undefined) isLiveContent = value.videoDetails.isLiveContent;
     }
+    if (value.microformat?.playerMicroformatRenderer) {
+      const microformat = value.microformat.playerMicroformatRenderer;
+      title = microformat.title?.simpleText || title;
+      channelName = microformat.ownerChannelName || channelName;
+      liveDetails = microformat.liveBroadcastDetails || liveDetails;
+    }
   }
 
-  const liveMatch = String(html || '').match(/"liveBroadcastDetails":(\{[^}]+\})/);
-  if (liveMatch) {
-    try { liveDetails = JSON.parse(liveMatch[1]) || liveDetails; } catch {}
+  const text = String(html || '');
+  for (const match of text.matchAll(/"liveBroadcastDetails"\s*:\s*(\{[^{}]*\})/g)) {
+    try { liveDetails = JSON.parse(match[1]) || liveDetails; } catch {}
   }
-  const concurrentMatch = String(html || '').match(/"concurrentViewers":"(\d+)"/);
+  for (const match of text.matchAll(/"(isUpcoming|isLiveContent)"\s*:\s*(true|false)/g)) {
+    if (match[1] === 'isUpcoming') isUpcoming = match[2] === 'true';
+    else isLiveContent = match[2] === 'true';
+  }
+  const scheduledIsoMatch = text.match(/"scheduledStartTime"\s*:\s*"([^"]+)"/);
+  const scheduledEpochMatch = text.match(/"scheduledStartTime"\s*:\s*(\d+)/);
+  if (scheduledIsoMatch) scheduledStartTime = scheduledIsoMatch[1];
+  else if (scheduledEpochMatch) scheduledStartTime = scheduledEpochMatch[1];
+  const startTimestampMatch = text.match(/"startTimestamp"\s*:\s*"([^"]+)"/);
+  if (startTimestampMatch && !liveDetails?.startTimestamp) {
+    liveDetails = { ...(liveDetails || {}), startTimestamp: startTimestampMatch[1] };
+  }
+  const endTimestampMatch = text.match(/"endTimestamp"\s*:\s*"([^"]+)"/);
+  if (endTimestampMatch && !liveDetails?.endTimestamp) {
+    liveDetails = { ...(liveDetails || {}), endTimestamp: endTimestampMatch[1] };
+  }
+  const channelNameMatch = text.match(/"ownerChannelName"\s*:\s*"([^"]+)"/);
+  if (!channelName && channelNameMatch) channelName = channelNameMatch[1];
+  if (!title) {
+    const titleMatch = text.match(/"videoDetails"\s*:\s*\{[^}]*"title"\s*:\s*"([^"]+)"/);
+    if (titleMatch) title = titleMatch[1];
+  }
+  if (!scheduledStartTime && liveDetails?.scheduledStartTime !== undefined) scheduledStartTime = liveDetails.scheduledStartTime;
+  if (!scheduledStartTime && liveDetails?.startTimestamp) scheduledStartTime = liveDetails.startTimestamp;
+  const concurrentMatch = text.match(/"concurrentViewers":"(\d+)"/);
   if (concurrentMatch) concurrentViewers = Number(concurrentMatch[1]);
+
+  function normalizeTimestamp(value) {
+    if (value === null || value === undefined || value === '') return null;
+    if (/^\d+$/.test(String(value))) {
+      const millis = Number(value) * (String(value).length <= 10 ? 1000 : 1);
+      const date = new Date(millis);
+      return Number.isNaN(date.getTime()) ? null : date.toISOString();
+    }
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? null : date.toISOString();
+  }
+  const normalizedScheduledStart = normalizeTimestamp(scheduledStartTime);
+  const normalizedLiveStart = normalizeTimestamp(liveDetails?.startTimestamp);
+  const normalizedEnd = normalizeTimestamp(liveDetails?.endTimestamp);
 
   let classification = 'unknown';
   if (liveDetails?.isLiveNow === true) classification = 'live';
-  else if (liveDetails?.endTimestamp) classification = 'completed';
-  else if (liveDetails?.startTimestamp && isLiveContent === true) {
-    const start = new Date(liveDetails.startTimestamp);
-    if (!Number.isNaN(start.getTime()) && start.getTime() > now()) classification = 'upcoming';
-  } else if (liveDetails?.startTimestamp && liveDetails?.isLiveNow === false) {
-    const start = new Date(liveDetails.startTimestamp);
-    if (!Number.isNaN(start.getTime()) && start.getTime() < now()) classification = 'completed';
+  else if (normalizedEnd) classification = 'completed';
+  else {
+    const start = normalizedScheduledStart ? new Date(normalizedScheduledStart) : (normalizedLiveStart ? new Date(normalizedLiveStart) : null);
+    if (isUpcoming === true && start && start.getTime() > now() && liveDetails?.isLiveNow !== true && !normalizedEnd) {
+      classification = 'upcoming';
+    } else if (isUpcoming === true && start && start.getTime() <= now()) {
+      classification = 'completed';
+    } else if (isUpcoming === false && liveDetails?.isLiveNow === false && start && start.getTime() > now() && !normalizedEnd) {
+      classification = 'upcoming';
+    } else if (liveDetails?.isLiveNow === false && start && start.getTime() <= now()) {
+      classification = 'completed';
+    } else if (!isUpcoming && liveDetails?.isLiveNow === false && start && start.getTime() > now() && isLiveContent !== false) {
+      classification = 'upcoming';
+    }
   }
-  if (/["](?:isUpcoming|upcomingEventData)["]/u.test(String(html || ''))) {
-    if (classification === 'unknown') classification = 'premiere';
+  return {
+    classification,
+    liveDetails: liveDetails ? {
+      ...liveDetails,
+      startTimestamp: normalizedLiveStart,
+      endTimestamp: normalizedEnd
+    } : null,
+    isUpcoming,
+    scheduledStartTime: normalizedScheduledStart,
+    isLiveContent,
+    title,
+    channelName,
+    concurrentViewers
+  };
+}
+
+function detectTitleTimeConflict(title, scheduledStartTime, timezone = 'UTC') {
+  if (!title || !scheduledStartTime) return null;
+  const titleTime = String(title).match(/(?:^|[^0-9])([01]?\d|2[0-3]):([0-5]\d)(?:[^0-9]|$)/);
+  if (!titleTime) return null;
+  const titleMinutes = Number(titleTime[1]) * 60 + Number(titleTime[2]);
+  const date = new Date(scheduledStartTime);
+  if (Number.isNaN(date.getTime())) return null;
+  let metadataMinutes;
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: timezone,
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23'
+    }).formatToParts(date).reduce((result, part) => {
+      result[part.type] = part.value;
+      return result;
+    }, {});
+    metadataMinutes = Number(parts.hour) * 60 + Number(parts.minute);
+  } catch {
+    metadataMinutes = date.getUTCHours() * 60 + date.getUTCMinutes();
   }
-  return { classification, liveDetails, isLiveContent, title, channelName, concurrentViewers };
+  if (titleMinutes === metadataMinutes) return null;
+  const titleText = `${titleTime[1].padStart(2, '0')}:${titleTime[2]}`;
+  const metadataText = `${String(Math.floor(metadataMinutes / 60)).padStart(2, '0')}:${String(metadataMinutes % 60).padStart(2, '0')}`;
+  return {
+    code: 'TITLE_TIME_CONFLICT',
+    message: `Title says ${titleText} ${timezone}, but YouTube scheduled metadata says ${metadataText} ${timezone}.`
+  };
 }
 
 async function verifyCandidate(videoId) {
@@ -423,6 +520,8 @@ async function verifyCandidate(videoId) {
   const classification = classified.classification;
   const liveDetails = classified.liveDetails;
   const isLiveContent = classified.isLiveContent;
+  const isUpcoming = classified.isUpcoming;
+  const scheduledStartTime = classified.scheduledStartTime;
   const title = classified.title;
   const channelName = classified.channelName;
   const concurrentViewers = classified.concurrentViewers;
@@ -430,6 +529,8 @@ async function verifyCandidate(videoId) {
     classification,
     liveDetails: liveDetails || null,
     isLiveContent,
+    isUpcoming,
+    scheduledStartTime,
     title,
     channelName,
     concurrentViewers
@@ -442,23 +543,89 @@ async function verifyCandidate(videoId) {
 }
 
 async function getChannelStatus(channel, options = {}) {
-  const rss = await getRssCandidates(channel.channelId);
-  const streams = await getStreamsCandidates(channel);
-  if (rss.status && rss.status !== 'OK') return rss;
-  if (streams.status && streams.status !== 'OK') return streams;
-  const map = new Map();
-  for (const item of rss) map.set(item.videoId, { ...item, sources: ['rss'] });
-  for (const item of streams) {
-    const existing = map.get(item.videoId);
-    map.set(item.videoId, existing ? { ...existing, ...item, sources: ['rss', 'streams'] } : { ...item, sources: ['streams'] });
+  if (options.forceRefresh) {
+    cache.delete(`rss:${channel.channelId}`);
+    cache.delete(`streams:${channel.channelId}`);
   }
-  const candidates = [...map.values()].slice(0, 8);
+  const rssPromise = getRssCandidates(channel.channelId);
+  const streamsPromise = getStreamsCandidates(channel);
+  let livePromise = Promise.resolve([]);
+  if (channel.handle) {
+    livePromise = (async () => {
+      const response = await publicFetch(`https://www.youtube.com/${channel.handle}/live`);
+      if (response.status !== 'OK') return response;
+      const initialData = parseInitialData(response.text);
+      if (!initialData) return { status: 'PARSER_CHANGED', message: 'Live tab ytInitialData is missing' };
+      const candidates = [];
+      for (const value of walk(initialData, v => v.videoRenderer || v.lockupViewModel)) {
+        const r = value.videoRenderer;
+        const lockup = value.lockupViewModel;
+        const videoId = r?.videoId || lockup?.contentId;
+        if (!videoId) continue;
+        candidates.push({
+          videoId,
+          title: r?.title?.runs?.map(x => x.text).join('') || lockup?.metadata?.title?.content || null,
+          thumbnailUrl: r?.thumbnail?.thumbnails?.at(-1)?.url || lockup?.contentImage?.sources?.at(-1)?.url || null,
+          badges: r?.badges || [],
+          sources: ['live']
+        });
+      }
+      return candidates;
+    })();
+  }
+  const [rss, streams, liveTab] = await Promise.all([rssPromise, streamsPromise, livePromise]);
+  const errors = [];
+  if (rss.status && rss.status !== 'OK') errors.push({ code: rss.status, message: rss.message || 'RSS source failed', source: 'rss' });
+  if (streams.status && streams.status !== 'OK') errors.push({ code: streams.status, message: streams.message || 'Streams source failed', source: 'streams' });
+  if (liveTab?.status && liveTab.status !== 'OK') errors.push({ code: liveTab.status, message: liveTab.message || 'Live source failed', source: 'live' });
+  const map = new Map();
+  if (Array.isArray(rss)) {
+    for (const item of rss) map.set(item.videoId, { ...item, sources: ['rss'], rssIndex: rss.indexOf(item) });
+  }
+  if (Array.isArray(streams)) {
+    let streamsIndex = 0;
+    for (const item of streams) {
+    const existing = map.get(item.videoId);
+      map.set(item.videoId, existing
+        ? { ...existing, ...item, sources: [...new Set([...existing.sources, 'streams'])], streamsIndex }
+        : { ...item, sources: ['streams'], streamsIndex });
+      streamsIndex++;
+    }
+  }
+  if (Array.isArray(liveTab)) {
+    for (const item of liveTab) {
+      const existing = map.get(item.videoId);
+      map.set(item.videoId, existing
+        ? { ...existing, ...item, sources: [...new Set([...existing.sources, 'live'])], liveHint: true }
+        : { ...item, sources: ['live'], liveHint: true });
+    }
+  }
+  const candidates = [...map.values()].sort((a, b) => {
+    const hint = value => value.liveHint || /live now|live|premiere|scheduled/i.test(JSON.stringify(value.badges || [])) ? 1 : 0;
+    const hintDiff = hint(b) - hint(a);
+    if (hintDiff) return hintDiff;
+    const sourceDiff = b.sources.length - a.sources.length;
+    if (sourceDiff) return sourceDiff;
+    const publishedDiff = Date.parse(b.published || 0) - Date.parse(a.published || 0);
+    if (!Number.isNaN(publishedDiff) && publishedDiff) return publishedDiff;
+    return (a.streamsIndex ?? Number.MAX_SAFE_INTEGER) - (b.streamsIndex ?? Number.MAX_SAFE_INTEGER);
+  });
+  const verificationCap = 40;
+  const capped = candidates.length > verificationCap;
+  const selectedCandidates = candidates.slice(0, verificationCap);
   const live = [];
   const upcoming = [];
-  for (const candidate of candidates) {
+  const candidateErrors = [];
+  for (const candidate of selectedCandidates) {
     if (options.forceRefresh) cache.delete(`verify:${candidate.videoId}`);
     const result = await verifyCandidate(candidate.videoId);
-    if (result.status) continue;
+    if (result.status) {
+      candidateErrors.push({ code: result.status, message: result.message || 'Candidate watch-page verification failed', videoId: candidate.videoId, source: 'watch' });
+      continue;
+    }
+    if (result.classification === 'unknown') {
+      candidateErrors.push({ code: 'PARSER_CHANGED', message: 'Candidate watch-page metadata was missing or contradictory', videoId: candidate.videoId, source: 'watch' });
+    }
     if (result.classification === 'live') {
       live.push({
         videoId: candidate.videoId,
@@ -474,9 +641,9 @@ async function getChannelStatus(channel, options = {}) {
       upcoming.push({
         videoId: candidate.videoId,
         title: result.title || candidate.title,
-        scheduledStartTime: result.liveDetails?.startTimestamp,
-        startsInMinutes: result.liveDetails?.startTimestamp
-          ? Math.max(0, Math.round((new Date(result.liveDetails.startTimestamp).getTime() - now()) / 60000))
+        scheduledStartTime: result.scheduledStartTime || result.liveDetails?.startTimestamp,
+        startsInMinutes: (result.scheduledStartTime || result.liveDetails?.startTimestamp)
+          ? Math.max(0, Math.round((new Date(result.scheduledStartTime || result.liveDetails.startTimestamp).getTime() - now()) / 60000))
           : null,
         videoUrl: `https://www.youtube.com/watch?v=${candidate.videoId}`,
         thumbnailUrl: candidate.thumbnailUrl,
@@ -485,13 +652,30 @@ async function getChannelStatus(channel, options = {}) {
     }
   }
   upcoming.sort((a, b) => new Date(a.scheduledStartTime) - new Date(b.scheduledStartTime));
-  return { live: live[0] || null, upcoming };
+  if (capped) candidateErrors.push({ code: 'PARTIAL_COVERAGE', message: `Candidate verification stopped at the ${verificationCap}-candidate coverage cap`, source: 'candidate-selection' });
+  const allErrors = [...errors, ...candidateErrors];
+  return {
+    live: live[0] || null,
+    upcoming,
+    errors: allErrors,
+    status: allErrors.length ? 'PARTIAL_FAILURE' : 'OK',
+    verification: {
+      candidatesFound: candidates.length,
+      candidatesVerified: selectedCandidates.length,
+      verificationCap,
+      truncated: capped
+    }
+  };
 }
 
 async function setupStatus(timezone = 'UTC') {
   const rss = await publicFetch('https://www.youtube.com/feeds/videos.xml?channel_id=UCUcuIINCvAPoxLTVL5t3E2Q');
   const streams = await publicFetch('https://www.youtube.com/@Chan22/streams');
   const streamsInitialData = streams.status === 'OK' ? parseInitialData(streams.text) : null;
+  const watchProbe = await publicFetch('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+  const watchProbeInitialData = watchProbe.status === 'OK' ? parseInitialData(watchProbe.text) : null;
+  const watchClassifierOk = watchProbe.status === 'OK' &&
+    Boolean(watchProbeInitialData || /liveBroadcastDetails|videoDetails/.test(watchProbe.text));
   const storageError = store.getStorageError();
   let watchlistWritable = true;
   try {
@@ -505,6 +689,10 @@ async function setupStatus(timezone = 'UTC') {
     publicSourceReachable: rss.status === 'OK',
     rssParserOk: rss.status === 'OK' && Boolean(parseRss(rss.text)),
     streamsParserOk: streams.status === 'OK' && Boolean(streamsInitialData),
+    watchPageClassifierOk: watchClassifierOk,
+    smokeTestChannel: 'Chan22',
+    circuitBreakerOpen: now() < circuitUntil,
+    circuitBreakerUntil: now() < circuitUntil ? new Date(circuitUntil).toISOString() : null,
     watchlistPathWritable: watchlistWritable,
     lastSuccessfulCheckAt: null,
     checkedAt: isoCheckedAt(timezone),
@@ -522,6 +710,7 @@ module.exports = {
   getStreamsCandidates,
   verifyCandidate,
   classifyWatchMetadata,
+  detectTitleTimeConflict,
   setupStatus,
   parseRss,
   parseInitialData,
